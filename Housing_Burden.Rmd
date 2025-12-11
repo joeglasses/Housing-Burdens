@@ -1,0 +1,303 @@
+---
+title: "The Burden of Housing in the Cape Fear"
+subtitle: "Exploring Cost-Burdened Households and Renter Demographics"
+author: "Joseph Harty"
+date: "12/1/2025"
+output:
+  pdf_document:
+    toc: false
+    number_sections: false
+
+params:
+  counties:
+    - "New Hanover County"
+    - "Brunswick County"
+    - "Columbus County"
+    - "Bladen County"
+    - "Sampson County"
+    - "Duplin County"
+    - "Onslow County"
+    - "Pender County"
+---
+
+```{r setup, include=FALSE}
+
+#libary packages needed
+library(here)
+library(dplyr)
+library(ggplot2)
+library(knitr)
+library(scales)
+library(tibble)
+
+#loading data files
+housing_problems <- read.csv(here("data", "housing_problems.csv"))
+housing_tenure <- read.csv(here("data", "housing_tenure_demog_acs.csv"))
+
+knitr::opts_chunk$set(
+  echo    = FALSE,
+  message = FALSE,
+  warning = FALSE
+)
+
+# Filter to Cape Fear counties based on YAML parameters
+housing_cf <- housing_problems %>%
+  filter(county %in% params$counties) %>%
+  mutate(
+    substandard_pct_hhold = inadequate_kitchen_pct_hhold + inadequate_plumbing_pct_hhold
+  )
+```
+
+## Housing Burden
+
+The Cape Fear Region is made up of New Hanover, Brunswick, Columbus, Sampson, Duplin, Onslow, and Pender County. As this region grows in population, understanding what causes housing burdens is crucial to being able to address future problems with housing.
+
+This analysis uses data from the Community Data Platform (CDP) and the American Community Survey (ACS) to understand housing problems and tenure patterns in the Cape Fear Region by examining three housing conditions. This data is derived from the census tract level, using FIPS codes(Federal Information Processing Standards) to distinguish tracts from one another. A simple way to think of tracts is to think of neighborhoods.
+
+```{r validating, include=FALSE}
+#Validating each variable works
+summary(housing_cf$high_cost_pct_hhold)
+summary(housing_cf$overcrowded_pct_hhold *100)
+summary(housing_cf$substandard_pct_hhold *100)
+```
+
+-   Affordability - measured by the high_cost_pct_hhold variable, this represents the percentage of households in a neighborhood that are spending more than 30% of their income on housing.
+
+-   Overcrowding - the percentage of households in a neighborhood with more than one person per room.
+
+-   Substandard Conditions - the percentage of households in a neighborhood with incomplete or inadequate kitchens or plumbing.
+
+```{r cleaning,  include=FALSE}
+
+# Variables to check
+pct_vars <- c("high_cost_pct_hhold",
+              "overcrowded_pct_hhold",
+              "substandard_pct_hhold")
+
+#missing and non-finite values
+
+cat("Missing and non-finite values:\n")
+
+for (v in pct_vars) {
+  x <- housing_cf[[v]]
+  n_na <- sum(is.na(x))
+  n_nonfinite <- sum(!is.na(x) & !is.finite(x))
+  cat(" ", v, "- NA:", n_na, "| non-finite (Inf/-Inf/NaN):", n_nonfinite, "\n")
+}
+
+cat("\n")
+
+#impossible values
+
+invalid_cost <- housing_cf %>%
+  dplyr::filter(!is.na(high_cost_pct_hhold) &
+                  (high_cost_pct_hhold < 0 | high_cost_pct_hhold > 1))
+
+invalid_over <- housing_cf %>%
+  dplyr::filter(!is.na(overcrowded_pct_hhold) &
+                  (overcrowded_pct_hhold < 0 | overcrowded_pct_hhold > 1))
+
+invalid_sub <- housing_cf %>%
+  dplyr::filter(!is.na(substandard_pct_hhold) &
+                  (substandard_pct_hhold < 0 | substandard_pct_hhold > 1))
+
+cat("Invalid values (outside 0-1 range):\n")
+cat("  High cost burden:", nrow(invalid_cost), "\n")
+cat("  Overcrowding:", nrow(invalid_over), "\n")
+cat("  Substandard:", nrow(invalid_sub), "\n\n")
+
+#outlier detection
+
+find_outlier_indices <- function(x) {
+  Q1 <- quantile(x, 0.25, na.rm = TRUE)
+  Q3 <- quantile(x, 0.75, na.rm = TRUE)
+  IQR_val <- IQR(x, na.rm = TRUE)
+  lower <- Q1 - 1.5 * IQR_val
+  upper <- Q3 + 1.5 * IQR_val
+  which(!is.na(x) & (x < lower | x > upper))
+}
+
+cost_idx <- find_outlier_indices(housing_cf$high_cost_pct_hhold)
+over_idx <- find_outlier_indices(housing_cf$overcrowded_pct_hhold)
+sub_idx  <- find_outlier_indices(housing_cf$substandard_pct_hhold)
+
+cat("IQR outlier counts:\n")
+cat("  High cost burden:", length(cost_idx), "\n")
+cat("  Overcrowding:", length(over_idx), "\n")
+cat("  Substandard:", length(sub_idx), "\n\n")
+
+quality_summary <- tibble(
+  variable = pct_vars,
+  missing_values = sapply(pct_vars, function(v) sum(is.na(housing_cf[[v]]))),
+  non_finite_values = sapply(pct_vars, function(v) 
+    sum(!is.na(housing_cf[[v]]) & !is.finite(housing_cf[[v]]))
+  ),
+  invalid_range = c(
+    nrow(invalid_cost),
+    nrow(invalid_over),
+    nrow(invalid_sub)
+  ),
+  iqr_outliers = c(
+    length(cost_idx),
+    length(over_idx),
+    length(sub_idx)
+  )
+)
+
+quality_summary
+```
+
+After establishing these definitions, I validated each indicator to ensure that the measures reflected reliable census tract conditions. This process involved verifying that percentage values fell within valid ranges, detecting statistical outliers, and confirming that missing values aligned with the expected structure of the data. These steps helped confirm that the variables were appropriate for analysis and allowed me to interpret unusual observations with more confidence.
+
+Clarifying the definitions behind key columns, such as high_cost_pct_hhold, overcrowded_pct_hhold, and the criteria used to identify incomplete or inadequate kitchen and plumbing facilities, is essential for correctly interpreting the dataset. These variables represent specific housing conditions, but without documentation, it is unclear how the percentages were calculated or which households are included. To ensure accurate interpretation, we would need to review the official metadata from the Community Data Platform (CDP) and the American Community Survey (ACS). If uncertainties remain after reviewing the documentation, reaching out directly to CDP for clarification would be necessary. Establishing this understanding at the beginning of the analysis helps prevent misinterpretation and reduces the risk of drawing incorrect or misleading conclusions.
+
+Goal: Identify where housing burdens are highest in the Cape Fear Region, how renting and owning can impact burdens, and come up with specific solutions to be able to specifically address housing burdens.
+
+## Cost Burden by County
+
+I first summarized housing cost burden by county to understand where affordability pressures are most acute across the Cape Fear Region.
+
+```{r cost-by-county}
+avg_cost_burden <- housing_cf %>%
+  group_by(county) %>%
+  summarise(
+    avg_cost_burden = weighted.mean(high_cost_pct_hhold, 
+                                     w = housing_unit_ct,
+                                     na.rm = TRUE)
+  )
+
+#Creating Cost Burden Table
+avg_cost_burden %>%
+  arrange(desc(avg_cost_burden)) %>%
+  mutate(avg_cost_burden = percent(avg_cost_burden, accuracy = 0.1)) %>%
+  kable(col.names = c("County", "Avg. Cost Burden"))
+```
+
+-   There is an 8-point difference in average between New Hanover at 38% and Duplin/Sampson County at 30%.
+
+-   This is due to the higher demand for housing in New Hanover than Duplin/Sampson County. More people want to live in New Hanover than Duplin.
+
+-   Higher demand will naturally drive prices up above the 30% margin to be considered burdensome.
+
+While these county-level averages are informative, they mask important differences in who is most affected by housing costs. To explore this, I next examined how renter and owner households are distributed across tracts in the region.
+
+## Housing Affordability for Renters
+
+```{r renters affordability}
+housing_tenure_cf <- housing_tenure %>%
+  filter(county %in% params$counties) %>%
+  mutate(tenure_lower = tolower(tenure)) 
+
+renter_share_cf <- housing_tenure_cf %>%
+  group_by(tract_fips) %>%
+  summarise(
+    renter_units = sum(if_else(tenure_lower == "rent", housing_units_ct, 0), na.rm = TRUE),
+    owner_units  = sum(if_else(tenure_lower == "own",  housing_units_ct, 0), na.rm = TRUE),
+    occupied_units = renter_units + owner_units,
+    renter_share = ifelse(occupied_units > 0, renter_units / occupied_units, NA_real_)
+  ) %>%
+  ungroup()
+
+#building my stats for the comparison
+r_stats <- renter_share_cf %>%
+  summarise(
+    lowest        = min(renter_share, na.rm = TRUE),
+    low_range     = quantile(renter_share, 0.25, na.rm = TRUE),
+    typical       = median(renter_share, na.rm = TRUE),
+    average       = mean(renter_share, na.rm = TRUE),
+    high_range    = quantile(renter_share, 0.75, na.rm = TRUE),
+    highest       = max(renter_share, na.rm = TRUE),
+    missing       = sum(is.na(renter_share))
+  )
+
+#contering to show 2 variables
+renter_summary_simple <- tibble::tibble(
+  Statistic = c(
+    "Lowest",
+    "Low Range (25th percentile)",
+    "Typical (Median)",
+    "Average",
+    "High Range (75th percentile)",
+    "Highest",
+    "Missing tracts"
+  ),
+  Value = c(
+    percent(r_stats$lowest),
+    percent(r_stats$low_range),
+    percent(r_stats$typical),
+    percent(r_stats$average),
+    percent(r_stats$high_range),
+    percent(r_stats$highest),
+    r_stats$missing
+  )
+)
+
+kable(
+  renter_summary_simple,
+  caption = "Renter Share in the Cape Fear Region"
+)
+```
+
+Using the merged tenure dataset, I calculated the share of occupied housing units that are renter-occupied in each neighborhood. In the Cape Fear Region, the Typical neighborhood has 9% of the people living there renting, and the average is similar, with 12%. This shows us that home ownership is more widespread across this region than renting is. But what we also see is that there are neighborhoods with 100% renting in it. This is probably due to apartment complexes, dormitories, or condos, for example.
+
+After merging renter-share data with the housing problems table at the tract level, I examined the relationship between renter share and housing cost burden.
+
+```{r renter-cost-correlation, message=FALSE, warning=FALSE}
+#Combine the two data sets together
+merged_cf <- housing_tenure_cf %>%
+  inner_join(housing_cf, by = "tract_fips")
+
+merged_cf <- merged_cf %>%
+  mutate(tenure_lower = tolower(tenure)) %>%
+  group_by(tract_fips) %>%
+  summarise(
+    renter_units = sum(if_else(tenure_lower == "rent", housing_units_ct, 0), na.rm = TRUE),
+    owner_units  = sum(if_else(tenure_lower == "own", housing_units_ct, 0), na.rm = TRUE),
+    occupied_units = renter_units + owner_units,
+    renter_share = ifelse(occupied_units > 0, renter_units / occupied_units, NA_real_),
+    high_cost_pct_hhold = max(high_cost_pct_hhold, na.rm = TRUE)  
+  )
+
+correlation_result <- cor(
+  merged_cf$renter_share,
+  merged_cf$high_cost_pct_hhold,
+  use = "complete.obs",
+  method = "pearson"
+)
+
+```
+
+To understand how this variation in renter concentration relates to housing affordability, I examined the relationship between renter share and the percentage of households experiencing housing cost burden. The correlation between these two measures is `r round(correlation_result, 2)`, indicating a strong positive relationship. In other words, neighborhoods with higher proportions of renters tend to have significantly higher levels of cost burden.
+
+```{r plot}
+ggplot(merged_cf, aes(x = renter_share, y = high_cost_pct_hhold)) +
+  geom_point(alpha = 0.5) +
+  geom_smooth(method = "lm", se = FALSE, linewidth = 1) +
+  labs(
+    title = "Renter Share and Housing Affordability",
+    subtitle = "Each point is a neighborhood in the Cape Fear Region",
+    x = "Percent of Renter",
+    y = "Households Spending 30%+ on Housing"
+  ) +
+  scale_x_continuous(labels = percent_format(accuracy = 1)) +
+  scale_y_continuous(labels = percent_format(accuracy = 1)) +
+  theme_minimal(base_size = 12)
+```
+
+The scatter plot shows us a clear positive correlation between higher percentages of people renting in a neighborhood and having higher cost burdens. As renters increase in a neighborhood, the likelihood of households spending more than 30% of their monthly income on housing rises. This pattern shown would lead us to assume that neighborhoods with higher rates of families renting will deal with more affordability pressures.
+
+## Insights/ Data Limitations / Cautions
+
+-   Census tracts with more renters consistently show higher housing cost burdens, while owner-occupied areas show lower burden levels
+
+-   A likely explanation is that renters have lower average incomes and greater exposure to rent increases, which makes them more vulnerable to affordability pressures
+
+-   Some areas (military housing near Camp Lejeune, student neighborhoods near UNCW, and other group-quarters tracts) behave differently and can influence overall patterns
+
+-   ACS 5-year estimates carry larger margins of error in low-population rural tracts
+
+-   The Census Bureau uses the coefficient of variation (CV) to assess estimate reliability, with rural tracts more likely to have unreliable estimates
+
+-   ACS 2020 data were disrupted by COVID-19, which increased uncertainty in recent estimates
+
+-   These limitations mean findings should be interpreted carefully, but the overall pattern remains clear: renter-dense neighborhoods face the highest affordability pressures
